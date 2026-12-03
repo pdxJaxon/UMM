@@ -332,6 +332,10 @@ export class AppComponent implements OnInit, OnDestroy, AfterViewChecked {
     return this.draftEntries.filter((entry) => !selectedPlayers.has(entry.player_id));
   }
 
+  protected isDrafted(playerId: string): boolean {
+    return !!this.draftState?.picks.some((pick) => pick.player_id === playerId);
+  }
+
   protected get draftOnControlledTeam(): boolean {
     return !!this.draftState
       && this.draftState.draft_run.status === 'drafting'
@@ -511,7 +515,7 @@ export class AppComponent implements OnInit, OnDestroy, AfterViewChecked {
           if (request !== this.teamNeedsRequest || teamId !== this.selectedTeamId) return;
           this.teamNeeds = [...new Set(
             needs
-              .filter((need) => need.need_score > 0)
+              .filter((need) => need.need_score >= 60)
               .map((need) => {
                 const position = need.position_code.trim().toUpperCase();
                 return position === 'EDGE' ? 'ED' : position;
@@ -816,6 +820,7 @@ this.activeEntry = null;
     this.draftBusy = true;
     this.draftError = null;
     const authSession = this.authSession;
+    const requestStartedAt = Date.now();
     this.http.post<DraftStateResponse>(
       `${this.apiBase}/api/drafts/${state.draft_run.id}/picks`,
       {
@@ -829,7 +834,7 @@ this.activeEntry = null;
       next: (updatedState) => {
         if (authSession !== this.authSession) return;
         this.setDraftState(updatedState);
-        this.continueDraft(updatedState);
+        this.continueDraft(updatedState, Date.now() - requestStartedAt);
       },
       error: (error: HttpErrorResponse) => {
         if (authSession !== this.authSession) return;
@@ -891,7 +896,7 @@ this.activeEntry = null;
     }
   }
 
-  private continueDraft(state: DraftStateResponse): void {
+  private continueDraft(state: DraftStateResponse, requestDurationMs = 0): void {
     this.draftBusy = false;
     if (state.draft_run.status === 'completed') return;
     if (state.current_team_id === state.draft_run.controlled_team_id) {
@@ -906,7 +911,7 @@ this.activeEntry = null;
       if (request !== this.draftAdvanceRequest || authSession !== this.authSession
         || this.draftId !== state.draft_run.id) return;
       this.advanceDraft(state.draft_run.id);
-    }, this.draftPickDelayMs);
+    }, Math.max(this.draftPickDelayMs - requestDurationMs, 0));
   }
 
   private advanceDraft(draftId: string): void {
@@ -916,6 +921,7 @@ this.activeEntry = null;
     this.draftError = null;
     const authSession = this.authSession;
     const request = this.draftAdvanceRequest;
+    const requestStartedAt = Date.now();
     this.http.post<DraftStateResponse>(
       `${this.apiBase}/api/drafts/${draftId}/auto-simulate?max_picks=1`,
       {},
@@ -924,7 +930,7 @@ this.activeEntry = null;
       next: (state) => {
         if (authSession !== this.authSession || request !== this.draftAdvanceRequest) return;
         this.setDraftState(state);
-        this.continueDraft(state);
+        this.continueDraft(state, Date.now() - requestStartedAt);
       },
       error: (error: HttpErrorResponse) => {
         if (authSession !== this.authSession || request !== this.draftAdvanceRequest) return;

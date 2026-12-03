@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import json
+from time import perf_counter
 from typing import Any, Protocol
 
 import httpx
@@ -41,6 +42,7 @@ class PredictionResult:
     model: str
     prompt_version: str
     randomness: float
+    llm_duration_ms: float
 
 
 class PredictionProvider(Protocol):
@@ -150,7 +152,10 @@ def build_prediction_prompt(context: PredictionContext) -> str:
 def predict_pick(context: PredictionContext, provider: PredictionProvider) -> PredictionResult:
     """Generate and validate one model-driven team pick."""
     effective_randomness = _effective_randomness(context.overall_randomness, context.team_randomness)
-    raw = provider.complete(build_prediction_prompt(context), effective_randomness)
+    prompt = build_prediction_prompt(context)
+    started_at = perf_counter()
+    raw = provider.complete(prompt, effective_randomness)
+    llm_duration_ms = round((perf_counter() - started_at) * 1000, 3)
     candidate_ids = {str(candidate.get("player_id")) for candidate in context.candidates}
     selected_player_id = str(raw.get("selected_player_id", ""))
     if selected_player_id not in candidate_ids:
@@ -188,6 +193,7 @@ def predict_pick(context: PredictionContext, provider: PredictionProvider) -> Pr
         model=provider.model_name,
         prompt_version=settings.llm_prompt_version,
         randomness=effective_randomness,
+        llm_duration_ms=llm_duration_ms,
     )
 
 

@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import Response
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
+from time import perf_counter
 
 from app.core.auth import get_current_user
 from app.db.models import DraftPickRecord, PlayerRecord, TeamRecord, UserRecord
@@ -18,6 +20,18 @@ from app.services.llm_prediction import (
 from app.services.prospect_pool import pool_filter
 
 router = APIRouter(prefix="/api/drafts", tags=["drafts"])
+
+
+def _set_server_timing(response: Response, metrics: dict[str, float]) -> None:
+    """Set a Server-Timing header from validated millisecond durations."""
+    header_parts = []
+    for metric, duration in metrics.items():
+        if duration < 0:
+            continue
+        token = metric.replace("-", "_").replace(" ", "_")
+        header_parts.append(f"{token};dur={duration:.3f}")
+    if header_parts:
+        response.headers["Server-Timing"] = ", ".join(header_parts)
 
 
 class CreateDraftRequest(BaseModel):
@@ -95,11 +109,13 @@ def read_draft(
 def predict_current_pick(
     draft_id: str,
     payload: PredictPickRequest,
+    response: Response,
     current_user: UserRecord = Depends(get_current_user),
     session: Session = Depends(get_db),
 ) -> dict[str, object]:
     """Ask the configured frontier model to select one available player."""
     repository = DraftRepository(session)
+    request_started = perf_counter()
     try:
         draft = repository.get_owned(draft_id, current_user.id)
         expected_team_id = repository.current_team_id(len(draft.picks), draft.draft_order)
@@ -149,6 +165,10 @@ def predict_current_pick(
             "model": result.model,
             "prompt_version": result.prompt_version,
             "randomness": result.randomness,
+            "timings_ms": {
+                "request_total": round((perf_counter() - request_started) * 1000, 3),
+                "llm_prediction": result.llm_duration_ms,
+            },
         }
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -158,19 +178,34 @@ def predict_current_pick(
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    finally:
+        request_total = round((perf_counter() - request_started) * 1000, 3)
+        _set_server_timing(response, {"request_total": request_total})
 
 
 @router.post("/{draft_id}/recommendation")
 def recommend_current_pick(
     draft_id: str,
+    response: Response,
     current_user: UserRecord = Depends(get_current_user),
     session: Session = Depends(get_db),
 ) -> dict[str, object]:
     """Return the current model decision using only server-side draft evidence."""
     provider = OpenAICompatiblePredictionProvider()
+    request_started = perf_counter()
     try:
         repository = DraftRepository(session, prediction_provider=provider)
-        return repository.recommend(repository.get_owned(draft_id, current_user.id))
+        recommendation = repository.recommend(repository.get_owned(draft_id, current_user.id))
+        timings = recommendation.get("timings_ms", {})
+        llm_prediction = timings.get("llm_prediction", 0.0)
+        request_total = round((perf_counter() - request_started) * 1000, 3)
+        recommendation.setdefault("timings_ms", {})
+        recommendation["timings_ms"]["request_total"] = request_total
+        _set_server_timing(response, {
+            "request_total": request_total,
+            "llm_prediction": float(llm_prediction),
+        })
+        return recommendation
     except RecommendationNotConfiguredError as exc:
         raise HTTPException(status_code=503, detail={
             "code": "llm_required",
@@ -192,12 +227,14 @@ def recommend_current_pick(
 def create_pick(
     draft_id: str,
     payload: SubmitPickRequest,
+    response: Response,
     current_user: UserRecord = Depends(get_current_user),
     session: Session = Depends(get_db),
 ) -> dict[str, object]:
     """Require an LLM decision before recording the controlled-team pick or override."""
     provider = OpenAICompatiblePredictionProvider()
     repository = DraftRepository(session, prediction_provider=provider)
+    request_started = perf_counter()
     try:
         draft = repository.get_owned(draft_id, current_user.id)
         if payload.team_id != draft.controlled_team_id:
@@ -229,6 +266,10 @@ def create_pick(
             "evidence": prediction["evidence"],
             "candidates": prediction["candidates"],
         }
+        timings = prediction.get("timings_ms", {})
+        llm_prediction_duration = timings.get("llm_prediction")
+        if isinstance(llm_prediction_duration, (int, float)):
+            metadata["llm_duration_ms"] = float(llm_prediction_duration)
         repository.add_pick(
             draft,
             payload.team_id,
@@ -238,7 +279,17 @@ def create_pick(
             metadata,
         )
         session.commit()
-        return repository.state(draft)
+        state = repository.state(draft)
+        request_total = round((perf_counter() - request_started) * 1000, 3)
+        _set_server_timing(response, {
+            "request_total": request_total,
+            "llm_prediction": float(llm_prediction_duration) if isinstance(llm_prediction_duration, (int, float)) else 0.0,
+        })
+        state["timings_ms"] = {
+            "request_total": request_total,
+            **({"llm_prediction": float(llm_prediction_duration)} if isinstance(llm_prediction_duration, (int, float)) else {}),
+        }
+        return state
     except RecommendationNotConfiguredError as exc:
         session.rollback()
         raise HTTPException(status_code=503, detail={
@@ -264,6 +315,7 @@ def create_pick(
 @router.post("/{draft_id}/auto-simulate")
 def simulate_draft(
     draft_id: str,
+    response: Response,
     max_picks: int | None = Query(default=None, ge=1, le=32),
     current_user: UserRecord = Depends(get_current_user),
     session: Session = Depends(get_db),
@@ -271,11 +323,23 @@ def simulate_draft(
     """Simulate LLM-selected picks, stopping for user action when needed."""
     provider = OpenAICompatiblePredictionProvider()
     repository = DraftRepository(session, prediction_provider=provider)
+    request_started = perf_counter()
     try:
         draft = repository.get_owned(draft_id, current_user.id)
-        repository.auto_simulate(draft, max_picks=max_picks)
+        simulation_metrics = repository.auto_simulate(draft, max_picks=max_picks)
         session.commit()
-        return repository.state(draft)
+        state = repository.state(draft)
+        request_total = round((perf_counter() - request_started) * 1000, 3)
+        _set_server_timing(response, {
+            "request_total": request_total,
+            "llm_prediction_total": float(simulation_metrics["llm_prediction_total"]),
+        })
+        state["timings_ms"] = {
+            "request_total": request_total,
+            "llm_prediction_total": float(simulation_metrics["llm_prediction_total"]),
+            "simulated_picks": int(simulation_metrics["simulated_picks"]),
+        }
+        return state
     except RecommendationNotConfiguredError as exc:
         session.rollback()
         raise HTTPException(status_code=503, detail={

@@ -98,6 +98,10 @@ def reviewed_pick_payload(client, draft_id: str, headers: dict[str, str], team_i
         f"/api/drafts/{draft_id}/recommendation", headers=headers,
     )
     assert recommendation.status_code == 200
+    timings = recommendation.json().get("timings_ms", {})
+    assert "request_total" in timings
+    assert "llm_prediction" in timings
+    assert "Server-Timing" in recommendation.headers
     recommended_id = recommendation.json()["recommended"]["player_id"]
     return {
         "team_id": team_id,
@@ -127,6 +131,10 @@ def test_controlled_team_flow_auto_simulates_other_teams() -> None:
     response = client.post(f"/api/drafts/{draft_id}/auto-simulate", headers=headers)
     assert response.status_code == 200
     state = response.json()
+    assert "timings_ms" in state
+    assert "request_total" in state["timings_ms"]
+    assert "llm_prediction_total" in state["timings_ms"]
+    assert "Server-Timing" in response.headers
     assert state["current_team_id"] == "team-2"
     assert state["picks"][0]["team_id"] == "team-1"
     assert state["picks"][0]["selection_source"] == "LLM"
@@ -141,6 +149,7 @@ def test_controlled_team_flow_auto_simulates_other_teams() -> None:
     assert controlled_pick["selection_source"] in {"LLM", "USER_OVERRIDE"}
     assert controlled_pick["prediction_metadata"]["llm_selected_player_id"]
     assert controlled_pick["prediction_metadata"]["selected_player_id"] == "player-2"
+    assert "llm_duration_ms" in controlled_pick["prediction_metadata"]
 
 
 def test_bounded_simulation_saves_one_pick_per_call_and_stops_for_user():

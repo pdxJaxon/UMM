@@ -144,7 +144,7 @@
         <button *ngIf="draft.draft_run.status === 'drafting'" class="text-button" (click)="simulateToUserPick()" [disabled]="draftBusy">Retry advance</button>
       </p>
 
-      <div *ngIf="draftBusy" class="draft-status" role="status" aria-live="polite">Draft in progress. Automated picks arrive one at a time, at least {{ draftPickDelayMs / 1000 }} seconds apart.</div>
+      <div *ngIf="draftBusy" class="draft-status" role="status" aria-live="polite">Draft in progress. Automated picks advance one at a time and target {{ draftPickDelayMs / 1000 }} seconds per pick when responses are fast.</div>
 
       <section *ngIf="draftOnControlledTeam" class="recommendation-panel" aria-label="Engine recommendation" aria-live="polite">
         <p class="eyebrow">REQUIRED LLM PICK DECISION</p>
@@ -251,10 +251,11 @@
         <div *ngIf="loading" class="api-loading">Loading board…</div>
 
         <div class="board-list" *ngIf="!loading && !error">
-          <article class="board-row" *ngFor="let entry of entries; let i = index" role="group" [class.selected]="activeEntry?.player_id === entry.player_id" [class.reorderable]="boardMode === 'personal' && !draftId" [draggable]="boardMode === 'personal' && !draftId" (dragstart)="startEntryDrag($event, entry)" (dragover)="allowEntryDrop($event)" (drop)="dropEntry($event, i)" (dragend)="endEntryDrag()" (click)="selectEntry(entry)">
+          <article class="board-row" *ngFor="let entry of entries; let i = index" role="group" [class.selected]="activeEntry?.player_id === entry.player_id" [class.drafted]="isDrafted(entry.player_id)" [class.reorderable]="boardMode === 'personal' && !draftId" [draggable]="boardMode === 'personal' && !draftId" (dragstart)="startEntryDrag($event, entry)" (dragover)="allowEntryDrop($event)" (drop)="dropEntry($event, i)" (dragend)="endEntryDrag()" (click)="selectEntry(entry)">
             <span class="rank">{{ entry.rank | number:'2.0-0' }}</span>
             <div class="prospect" role="button" tabindex="0" [attr.aria-label]="'Inspect ' + entry.name" (keydown.enter)="selectEntry(entry)" (keydown.space)="selectEntry(entry); $event.preventDefault()">
               <strong>{{ entry.name }}</strong>
+              <span *ngIf="isDrafted(entry.player_id)" class="drafted-pill">Drafted</span>
               <div class="prospect-meta">
                 <b>{{ entry.position }}</b>
                 <span class="prospect-school">
