@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
+from time import perf_counter
 
 from app.core.config import settings
 from app.db.models import CollegeRecord, DraftPickRecord, DraftRunRecord, DraftTradeRecord, PlayerRecord, TeamBoardEntryRecord, TeamBoardRecord, TeamRecord, TeamNeedRecord
@@ -84,6 +85,7 @@ class DraftRepository:
 
     def recommend(self, draft: DraftRunRecord) -> dict[str, object]:
         """Recommend, but never persist, a controlled-team pick from stored evidence."""
+        recommendation_started = perf_counter()
         picks = self._ordered_picks(draft.id)
         pick_number = len(picks) + 1
         if draft.status != "drafting" or self.current_team_id(len(picks), self._draft_order(draft)) != draft.controlled_team_id:
@@ -124,16 +126,16 @@ class DraftRepository:
             self.prediction_provider,
         )
         alternative_ids = []
+        seen_alternative_ids = {result.selected_player_id}
         for alternative in result.alternatives:
-            if (
-                not isinstance(alternative, dict)
-                or not isinstance(alternative.get("player_id"), str)
-                or alternative["player_id"] not in pool
-            ):
-                raise ValueError("AI recommendation returned an unavailable alternative")
-            player_id = alternative["player_id"]
-            if player_id == result.selected_player_id or player_id in alternative_ids:
-                raise ValueError("AI recommendation returned duplicate alternatives")
+            if not isinstance(alternative, dict):
+                continue
+            player_id = alternative.get("player_id")
+            if not isinstance(player_id, str):
+                continue
+            if player_id not in pool or player_id in seen_alternative_ids:
+                continue
+            seen_alternative_ids.add(player_id)
             alternative_ids.append(player_id)
         self.session.refresh(draft)
         current_picks = self._ordered_picks(draft.id)
@@ -147,6 +149,7 @@ class DraftRepository:
         ):
             raise ValueError("Draft availability changed while recommending; request a fresh recommendation")
         by_id = {str(candidate["player_id"]): candidate for candidate in candidates}
+        recommendation_total_ms = round((perf_counter() - recommendation_started) * 1000, 3)
         return {
             "draft_run_id": draft.id, "team_id": team.id, "pick_number": pick_number,
             "recommended": by_id[result.selected_player_id],
@@ -156,6 +159,10 @@ class DraftRepository:
             "prompt_version": result.prompt_version, "randomness": result.randomness,
             "candidates": candidates,
             "rank_basis": "UMM default board, then pinned source order",
+            "timings_ms": {
+                "recommendation_total": recommendation_total_ms,
+                "llm_prediction": result.llm_duration_ms,
+            },
         }
 
     def add_pick(
@@ -195,10 +202,12 @@ class DraftRepository:
         self.session.flush()
         return pick
 
-    def auto_simulate(self, draft: DraftRunRecord, *, max_picks: int | None = None) -> None:
+    def auto_simulate(self, draft: DraftRunRecord, *, max_picks: int | None = None) -> dict[str, float | int]:
         """Select up to the requested count, stopping for the controlled team."""
         if max_picks is not None and max_picks < 1:
             raise ValueError("Maximum picks must be positive")
+        simulated_picks = 0
+        llm_prediction_ms_total = 0.0
         picks = self._ordered_picks(draft.id)
         starting_count = len(picks)
         tendency_cache: dict[str, list[dict[str, object]]] = {}
@@ -250,6 +259,7 @@ class DraftRepository:
                 "model": prediction.model,
                 "prompt_version": prediction.prompt_version,
                 "confidence": prediction.confidence,
+                "llm_duration_ms": prediction.llm_duration_ms,
                 "llm_selected_player_id": prediction.selected_player_id,
                 "selected_player_id": prediction.selected_player_id,
                 "manual_override": False,
@@ -260,7 +270,13 @@ class DraftRepository:
                 "candidates": candidates,
             }
             self.add_pick(draft, team_id, player_id, source, applied_randomness, metadata)
+            simulated_picks += 1
+            llm_prediction_ms_total += prediction.llm_duration_ms
             picks = self._ordered_picks(draft.id)
+        return {
+            "simulated_picks": simulated_picks,
+            "llm_prediction_total": round(llm_prediction_ms_total, 3),
+        }
 
     def state(self, draft: DraftRunRecord) -> dict[str, object]:
         """Return API-ready state for a persisted draft."""

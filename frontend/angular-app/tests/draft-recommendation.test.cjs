@@ -199,7 +199,7 @@ test('reviewed projections are labeled honestly and existing draft basis stays p
   assert.match(component.draftOrderLabel, /not the official NFL order/);
 });
 
-test('team needs load in priority order, omit zero scores, and ignore stale responses', () => {
+test('team needs load in priority order, show scores >= 60, and ignore stale responses', () => {
   const { component, requests } = boardSetup();
   component.loadBoard();
   const needsRequest = requests.find((request) => request.url.includes('/needs?'));
@@ -209,10 +209,12 @@ test('team needs load in priority order, omit zero scores, and ignore stale resp
     { position_code: 'QB', need_score: 90 },
     { position_code: 'WR', need_score: 80 },
     { position_code: 'EDGE', need_score: 75 },
+    { position_code: 'DL', need_score: 60 },
+    { position_code: 'LB', need_score: 59 },
     { position_code: 'RB', need_score: 0 },
     { position_code: 'QB', need_score: 70 }
   ]);
-  assert.deepEqual(Array.from(component.teamNeeds), ['QB', 'WR', 'ED']);
+  assert.deepEqual(Array.from(component.teamNeeds), ['QB', 'WR', 'ED', 'DL']);
 
   component.selectedTeamId = 'team-2';
   component.loadTeamNeeds();
@@ -371,6 +373,7 @@ function clock() {
   return {
     setTimeout(callback, delay) { pending.set(++id, { callback, at: now + delay }); return id; },
     clearTimeout(timer) { pending.delete(timer); },
+    Date: { now: () => now },
     tick(ms) {
       now += ms;
       for (const [timer, task] of [...pending]) {
@@ -390,7 +393,7 @@ function draftState(count, currentTeam = 'team-3', status = 'drafting') {
   };
 }
 
-test('automated picks default to a full 2000ms pause and stop on the user turn', () => {
+test('automated picks default to a full 2000ms cycle when responses are immediate and stop on the user turn', () => {
   const timer = clock();
   const { component, requests } = setup(timer);
   component.advanceDraft('draft-1');
@@ -408,6 +411,19 @@ test('automated picks default to a full 2000ms pause and stop on the user turn',
   assert.equal(component.draftBusy, false);
   assert.match(requests[2].url, /recommendation$/);
   assert.equal(timer.pending, 0);
+});
+
+test('automated picks subtract request latency from the configured pace', () => {
+  const timer = clock();
+  const { component, requests } = setup(timer);
+  component.setDraftSpeed(2000);
+  component.advanceDraft('draft-1');
+  timer.tick(1500);
+  requests[0].next(draftState(1));
+  timer.tick(499);
+  assert.equal(requests.length, 1);
+  timer.tick(1);
+  assert.equal(requests.length, 2);
 });
 
 test('each selectable speed waits its exact duration without overlapping requests', () => {
@@ -549,6 +565,22 @@ test('pick log metadata comes from the draft pool, including players absent from
   assert.equal(preferred[0].position, 'OT');
   assert.equal(preferred[0].school, 'Texas');
   assert.equal(preferred[0].schoolLogoUrl, 'https://example.test/updated.png');
+});
+
+test('board rows identify drafted prospects during an active draft', () => {
+  const { component } = setup();
+  component.entries = [
+    { player_id: 'a', rank: 1, name: 'A', position: 'QB', school: 'School', score: 90, need: 80, fit: 70, source: '', sourceRank: null, projected: false },
+    { player_id: 'b', rank: 2, name: 'B', position: 'WR', school: 'School', score: 89, need: 75, fit: 65, source: '', sourceRank: null, projected: false }
+  ];
+  component.draftState = draftState(0, 'team-1');
+  component.draftState.picks = [{ player_id: 'b' }];
+  assert.equal(component.isDrafted('a'), false);
+  assert.equal(component.isDrafted('b'), true);
+
+  const template = fs.readFileSync(path.join(__dirname, '../src/app/app.component.html'), 'utf8');
+  assert.match(template, /\[class\.drafted\]="isDrafted\(entry\.player_id\)"/);
+  assert.match(template, /class="drafted-pill">Drafted</);
 });
 
 test('the pick log follows new selections without overriding manual scrolling between picks', () => {

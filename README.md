@@ -86,7 +86,7 @@ order remains your selection preference, not model evidence. Already selected,
 withdrawn, and out-of-pool players cannot be selected. Recommendations are bound
 to the draft, team, and current pick and are discarded when that state changes.
 
-The selected team's active, nonzero team needs appear above its board title as
+The selected team's active needs with a score of 60 or higher appear above its board title as
 position abbreviations. Automated and AI-recommended picks may prioritize
 positions with a need score of 70 or higher, but only within the round's maximum
 reach distance on the team's default board: 12, 15, 20, 25, 35, 60, and 150
@@ -117,8 +117,10 @@ you choose **Close draft**.
 
 Automated picks are saved and shown one at a time, with a user-selected pause:
 **Slow** (3 seconds), **Medium** (2 seconds, the default), or **Fast** (1 second)
-after each visible pick before requesting the next selection (server latency
-can make the interval longer). Speed can be changed before or during a draft.
+as the target per-pick cadence. The client subtracts response time from that
+target before requesting the next selection, so fast responses keep the chosen
+pace and slower responses continue immediately (server latency can still make
+the total interval longer). Speed can be changed before or during a draft.
 Changing speed during a pending pause restarts that pause at the new duration;
 an in-flight request is not interrupted. The draft pauses for your team's turn and stops
 at round completion. Failures stop advancement and expose **Retry advance**;
@@ -136,12 +138,16 @@ The UI calls `POST /api/drafts/{id}/auto-simulate?max_picks=1` for paced
 advancement. API clients that omit `max_picks` retain the existing bulk behavior
 of advancing to the controlled team or round completion; there is no server-side
 sleep or long-held request between picks.
+Draft recommendation, pick-submission, prediction, and simulation responses now
+include `Server-Timing` headers and a `timings_ms` payload section so operators
+can separate end-to-end request time from LLM decision time.
 
 ### Verification
 
 From `frontend\angular-app`, run `npm run test:unit` for component state tests and
-`npm run build` for Angular template/type validation. The regression script runs
-both alongside backend tests with the existing 80% coverage gate.
+`npm run build` for Angular template/type validation. From the repository root,
+run `.\scripts\test-regression.ps1` to execute both frontend checks plus the
+backend coverage gate in the project `.venv`.
 
 Browser smoke check (use test accounts and an isolated database):
 

@@ -811,6 +811,22 @@ label,
   cursor: grabbing;
 }
 
+.board-row.drafted {
+  opacity: .7;
+}
+
+.drafted-pill {
+  display: inline-block;
+  margin-top: 6px;
+  padding: 2px 6px;
+  border: 1px solid #d7dfdb;
+  color: #8f351f;
+  background: #fff3ee;
+  font: 700 10px "Courier New", monospace;
+  letter-spacing: .04em;
+  text-transform: uppercase;
+}
+
 .rank {
   color: var(--team-primary);
   font: 700 14px "Courier New", monospace;

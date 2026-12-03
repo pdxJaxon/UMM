@@ -486,8 +486,7 @@ def test_recommendation_endpoint_owns_draft_and_closes_provider_without_saving_p
         app.dependency_overrides.clear()
 
 
-@pytest.mark.parametrize("alternative", [{"player_id": "missing"}, {"player_id": []}])
-def test_recommendation_rejects_invalid_alternatives(session, tmp_path, alternative):
+def test_recommendation_filters_invalid_and_duplicate_alternatives(session, tmp_path):
     report = _import(session, tmp_path)
     approve_projected_snapshot(session, report["snapshot_id"])
     session.commit()
@@ -497,15 +496,28 @@ def test_recommendation_rejects_invalid_alternatives(session, tmp_path, alternat
         model_name = "test-model"
 
         def complete(self, prompt, randomness):
+            candidates = json.loads(prompt)["candidates"]
+            alternative_id = candidates[1]["player_id"] if len(candidates) > 1 else candidates[0]["player_id"]
             return {
-                "selected_player_id": json.loads(prompt)["candidates"][0]["player_id"],
-                "confidence": .8, "alternatives": [alternative],
+                "selected_player_id": candidates[0]["player_id"],
+                "confidence": .8,
+                "alternatives": [
+                    {"player_id": "missing"},
+                    {"player_id": []},
+                    {"player_id": candidates[0]["player_id"]},
+                    {"player_id": alternative_id},
+                    {"player_id": alternative_id},
+                ],
             }
 
     repository = DraftRepository(session, Provider())
-    draft = repository.create("user", "team-1", 2027)
-    with pytest.raises(ValueError, match="unavailable alternative"):
-        repository.recommend(draft)
+    draft = repository.create("user", "team-32", 2027)
+    repository.auto_simulate(draft)
+    recommendation = repository.recommend(draft)
+    expected = []
+    if len(recommendation["candidates"]) > 1:
+        expected = [recommendation["candidates"][1]["player_id"]]
+    assert [alternative["player_id"] for alternative in recommendation["alternatives"]] == expected
 
 
 def _league_manifest(snapshot_id):
