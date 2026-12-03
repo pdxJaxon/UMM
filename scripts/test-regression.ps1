@@ -3,7 +3,8 @@ param()
 
 $ErrorActionPreference = "Stop"
 $repositoryRoot = Split-Path -Parent $PSScriptRoot
-$python = Join-Path $repositoryRoot ".venv\Scripts\python.exe"
+$pythonPath = if ($IsWindows -or $env:OS -eq "Windows_NT") { ".venv\Scripts\python.exe" } else { ".venv/bin/python" }
+$python = Join-Path $repositoryRoot $pythonPath
 
 if (-not (Test-Path -LiteralPath $python -PathType Leaf)) {
     throw "Project Python environment not found: $python"

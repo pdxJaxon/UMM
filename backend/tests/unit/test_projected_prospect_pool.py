@@ -454,6 +454,10 @@ def test_recommendation_endpoint_owns_draft_and_closes_provider_without_saving_p
     session.commit()
     repository = DraftRepository(session)
     draft = repository.create("user", "team-1", 2027)
+    session.add(UserRecord(
+        id="someone-else", email="other@example.com", password_hash="not-a-real-password",
+        first_name="Other", last_name="Tester",
+    ))
     session.commit()
     closed = []
 
@@ -479,8 +483,8 @@ def test_recommendation_endpoint_owns_draft_and_closes_provider_without_saving_p
             assert result.json()["recommended"]["source_rank"] == 1
             assert repository.state(draft)["picks"] == []
             assert client.post("/api/drafts/missing/recommendation", headers=headers).status_code == 404
-            draft.user_id = "someone-else"
-            assert client.post(url, headers=headers).status_code == 403
+            other_headers = {"Authorization": "Bearer " + create_access_token("someone-else")}
+            assert client.post(url, headers=other_headers).status_code == 403
             assert len(closed) == 3
     finally:
         app.dependency_overrides.clear()
