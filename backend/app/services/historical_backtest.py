@@ -96,6 +96,35 @@ def build_deterministic_replay(
     return {team_id: tuple(team_predictions) for team_id, team_predictions in predictions.items()}
 
 
+def build_source_rank_baseline_replay(
+    dataset: HistoricalDraftDataset,
+) -> dict[str, tuple[dict[str, object], ...]]:
+    """Replay covered picks using snapshot order only, without team scoring inputs."""
+    candidates = [dict(prospect) for prospect in dataset.prospects]
+    ordered_ids = [
+        str(candidate.get("player_id") or candidate.get("id") or "")
+        for candidate in candidates
+    ]
+    ordered_ids = [player_id for player_id in ordered_ids if player_id]
+    prospect_ids = set(ordered_ids)
+    selected: set[str] = set()
+    predictions: dict[str, list[dict[str, object]]] = {team_id: [] for team_id in dataset.actual_picks}
+    events = sorted(
+        ((int(pick["pick_number"]), team_id, pick) for team_id, picks in dataset.actual_picks.items() for pick in picks),
+        key=lambda event: event[0],
+    )
+    for pick_number, team_id, actual_pick in events:
+        if str(actual_pick["player_id"]) not in prospect_ids:
+            continue
+        available = [player_id for player_id in ordered_ids if player_id not in selected]
+        if not available:
+            continue
+        selected_player_id = available[0]
+        predictions[team_id].append({"pick_number": pick_number, "player_id": selected_player_id})
+        selected.add(selected_player_id)
+    return {team_id: tuple(team_predictions) for team_id, team_predictions in predictions.items()}
+
+
 def deterministic_replay_predictor(
     dataset: HistoricalDraftDataset,
     weights: DraftScoreWeights | None = None,

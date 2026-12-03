@@ -13,6 +13,7 @@ from app.services.historical_backtest import (
     HistoricalDraftDataset,
     NflverseHistoricalDatasetProvider,
     build_deterministic_replay,
+    build_source_rank_baseline_replay,
     run_historical_backtest,
 )
 
@@ -24,7 +25,7 @@ def run_pilot(
     combine_file: str | None = None,
     players_file: str | None = None,
 ) -> dict[str, object]:
-    """Load seasons, run deterministic replay, and return metrics plus coverage."""
+    """Load seasons, compare baseline and configured replay, and return coverage context."""
     years = [int(season) for season in seasons]
     if dataset_provider is not None:
         provider = dataset_provider
@@ -37,19 +38,39 @@ def run_pilot(
         )
     datasets: list[HistoricalDraftDataset] = provider.load(years)
 
-    replays = {}
+    configured_replays = {}
+    baseline_replays = {}
 
-    def predictor(year: int, team_id: str, dataset: HistoricalDraftDataset):
-        if id(dataset) not in replays:
-            replays[id(dataset)] = build_deterministic_replay(dataset)
-        return replays[id(dataset)].get(team_id, ())
+    def configured_predictor(year: int, team_id: str, dataset: HistoricalDraftDataset):
+        if id(dataset) not in configured_replays:
+            configured_replays[id(dataset)] = build_deterministic_replay(dataset)
+        return configured_replays[id(dataset)].get(team_id, ())
 
-    result = run_historical_backtest(datasets, predictor, allow_unmatched_actuals=True)
+    def baseline_predictor(year: int, team_id: str, dataset: HistoricalDraftDataset):
+        if id(dataset) not in baseline_replays:
+            baseline_replays[id(dataset)] = build_source_rank_baseline_replay(dataset)
+        return baseline_replays[id(dataset)].get(team_id, ())
+
+    baseline_result = run_historical_backtest(datasets, baseline_predictor, allow_unmatched_actuals=True)
+    configured_result = run_historical_backtest(datasets, configured_predictor, allow_unmatched_actuals=True)
+    coverage = [_coverage(dataset) for dataset in datasets]
     return {
-        "seasons": list(result.seasons),
-        "aggregate": result.aggregate,
-        "team_results": list(result.team_results),
-        "coverage": [_coverage(dataset) for dataset in datasets],
+        "seasons": list(configured_result.seasons),
+        "aggregate": configured_result.aggregate,
+        "team_results": list(configured_result.team_results),
+        "coverage": coverage,
+        "comparison": _comparison(baseline_result.aggregate, configured_result.aggregate),
+        "scenarios": {
+            "source_rank_baseline": {
+                "aggregate": baseline_result.aggregate,
+                "team_results": list(baseline_result.team_results),
+            },
+            "configured_replay": {
+                "aggregate": configured_result.aggregate,
+                "team_results": list(configured_result.team_results),
+            },
+        },
+        "limitations": _limitations(coverage),
     }
 
 
@@ -77,22 +98,67 @@ def main() -> int:
 
 def _coverage(dataset: HistoricalDraftDataset) -> dict[str, object]:
     """Report populated historical inputs without implying missing data is valid."""
+    actual_picks = sum(len(picks) for picks in dataset.actual_picks.values())
+    unmatched = sum(
+        1
+        for picks in dataset.actual_picks.values()
+        for pick in picks
+        if str(pick["player_id"]) not in {str(prospect.get("player_id") or prospect.get("id")) for prospect in dataset.prospects}
+    )
+    matched = max(actual_picks - unmatched, 0)
     return {
         "draft_year": dataset.draft_year,
         "as_of": dataset.as_of.isoformat(),
         "prospects": len(dataset.prospects),
         "teams_with_actual_picks": len(dataset.actual_picks),
-        "actual_picks": sum(len(picks) for picks in dataset.actual_picks.values()),
-        "prospects_missing_from_outcomes": sum(
-            1
-            for picks in dataset.actual_picks.values()
-            for pick in picks
-            if str(pick["player_id"]) not in {str(prospect.get("player_id") or prospect.get("id")) for prospect in dataset.prospects}
-        ),
+        "actual_picks": actual_picks,
+        "matched_actual_picks": matched,
+        "prospects_missing_from_outcomes": unmatched,
+        "identity_match_rate": round((matched / actual_picks * 100), 2) if actual_picks else None,
         "teams_with_needs": len(dataset.team_needs),
         "teams_with_staff": len(dataset.team_staff),
         "teams_with_tendencies": len(dataset.team_tendencies),
     }
+
+
+def _comparison(baseline: dict[str, object], configured: dict[str, object]) -> dict[str, object]:
+    """Summarize configured replay performance relative to source-rank baseline."""
+    return {
+        "exact_pick_rate_delta": round(float(configured["exact_pick_rate"]) - float(baseline["exact_pick_rate"]), 2),
+        "player_hit_rate_delta": round(float(configured["player_hit_rate"]) - float(baseline["player_hit_rate"]), 2),
+        "mean_absolute_pick_error_delta": _delta_optional(
+            configured.get("mean_absolute_pick_error"), baseline.get("mean_absolute_pick_error")
+        ),
+    }
+
+
+def _delta_optional(current: object, baseline: object) -> float | None:
+    """Return rounded numeric delta when both values are present."""
+    if current is None or baseline is None:
+        return None
+    return round(float(current) - float(baseline), 2)
+
+
+def _limitations(coverage: list[dict[str, object]]) -> list[str]:
+    """Describe data-coverage caveats so pilot metrics are not overinterpreted."""
+    limitations = []
+    if any((row.get("identity_match_rate") or 0) < 100 for row in coverage):
+        limitations.append(
+            "Prospect identity coverage is incomplete for at least one season; treat results as exploratory."
+        )
+    if any(int(row.get("teams_with_needs", 0)) == 0 for row in coverage):
+        limitations.append(
+            "At least one season has no team-needs input; configured replay cannot evaluate needs-driven behavior there."
+        )
+    if any(int(row.get("teams_with_staff", 0)) == 0 for row in coverage):
+        limitations.append(
+            "At least one season has no staff history input; management-tendency effects are absent in those snapshots."
+        )
+    if any(int(row.get("teams_with_tendencies", 0)) == 0 for row in coverage):
+        limitations.append(
+            "At least one season has no team-tendency input; configured replay does not reflect tendency adjustments."
+        )
+    return limitations
 
 
 if __name__ == "__main__":
