@@ -18,6 +18,10 @@ The pilot reports outcomes missing from the prospect snapshot as
 `unmatched_actuals`. These outcomes are excluded from scoring and deterministic
 replay: they do not consume a candidate or renumber later picks. This is a
 partial-coverage evaluation, not a simulation of the full draft.
+The JSON report now includes both `source_rank_baseline` and
+`configured_replay` scenarios, aggregate deltas in `comparison`, and explicit
+`limitations` notes when prospect identity, needs, staff, or tendency coverage
+is incomplete.
 
 Aggregate `mean_absolute_pick_error` divides the total absolute pick error by
 the total number of matched players across all teams and seasons. Per-team

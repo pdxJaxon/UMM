@@ -8,6 +8,7 @@ import pytest
 
 from app.services.historical_backtest import (
     build_deterministic_replay,
+    build_source_rank_baseline_replay,
     deterministic_replay_predictor,
     FileHistoricalDraftDatasetProvider,
     FileDraftPicksProvider,
@@ -247,6 +248,24 @@ def test_deterministic_replay_scores_needs_and_removes_selected_players() -> Non
     assert deterministic_replay_predictor(dataset)(2024, "team-1", dataset) == replay["team-1"]
 
 
+def test_source_rank_baseline_replay_uses_snapshot_order_without_needs() -> None:
+    dataset = HistoricalDraftDataset(
+        draft_year=2024,
+        as_of=date(2024, 3, 1),
+        team_needs={"team-1": ({"position_code": "QB", "need_score": 100},)},
+        prospects=(
+            {"player_id": "wr", "position": "WR"},
+            {"player_id": "qb", "position": "QB"},
+        ),
+        team_staff={},
+        actual_picks={"team-1": ({"pick_number": 1, "player_id": "qb"},)},
+    )
+
+    replay = build_source_rank_baseline_replay(dataset)
+
+    assert replay["team-1"] == ({"pick_number": 1, "player_id": "wr"},)
+
+
 def test_nflverse_provider_builds_snapshot_from_prospects_and_actual_picks() -> None:
     """The first real-data adapter should preserve source IDs and season boundaries."""
     provider = Mock()
@@ -280,17 +299,66 @@ def test_pilot_returns_accuracy_and_input_coverage() -> None:
 
     assert report["seasons"] == [2024]
     assert report["aggregate"]["exact_pick_rate"] == 100.0
+    assert "comparison" in report
+    assert "scenarios" in report
+    assert "source_rank_baseline" in report["scenarios"]
+    assert "configured_replay" in report["scenarios"]
     assert report["coverage"] == [{
         "draft_year": 2024,
         "as_of": "2024-03-01",
         "prospects": 2,
         "teams_with_actual_picks": 1,
         "actual_picks": 1,
+        "matched_actual_picks": 1,
         "prospects_missing_from_outcomes": 0,
+        "identity_match_rate": 100.0,
         "teams_with_needs": 1,
         "teams_with_staff": 1,
         "teams_with_tendencies": 0,
     }]
+    assert report["limitations"] == [
+        "At least one season has no team-tendency input; configured replay does not reflect tendency adjustments."
+    ]
+
+
+def test_coverage_reports_partial_inputs_for_picking_teams_only() -> None:
+    dataset = HistoricalDraftDataset(
+        draft_year=2024,
+        as_of=date(2024, 3, 1),
+        team_needs={
+            "team-1": ({"position_code": "QB"},),
+            "team-2": (),
+            "team-3": ({"position_code": "WR"},),
+        },
+        prospects=({"player_id": "player-a"}, {"player_id": "player-b"}),
+        team_staff={
+            "team-1": ({"role_type": "gm", "person_id": "gm-a"},),
+            "team-2": (),
+            "team-3": ({"role_type": "gm", "person_id": "gm-c"},),
+        },
+        actual_picks={
+            "team-1": ({"pick_number": 1, "player_id": "player-a"},),
+            "team-2": ({"pick_number": 2, "player_id": "player-b"},),
+            "team-4": (),
+        },
+        team_tendencies={
+            "team-1": ({"tendency_type": "trade_down"},),
+            "team-2": (),
+            "team-3": ({"tendency_type": "trade_up"},),
+        },
+    )
+
+    coverage = backtest_job._coverage(dataset)
+
+    assert coverage["teams_with_actual_picks"] == 2
+    assert coverage["teams_with_needs"] == 1
+    assert coverage["teams_with_staff"] == 1
+    assert coverage["teams_with_tendencies"] == 1
+    assert backtest_job._limitations([coverage]) == [
+        "At least one season has team-needs input for only some picking teams; configured replay cannot evaluate needs-driven behavior for teams without it.",
+        "At least one season has staff history input for only some picking teams; management-tendency effects are absent for teams without it.",
+        "At least one season has team-tendency input for only some picking teams; configured replay does not reflect tendency adjustments for teams without it.",
+    ]
 
 
 def test_pilot_builds_one_replay_per_dataset(monkeypatch) -> None:
@@ -306,17 +374,25 @@ def test_pilot_builds_one_replay_per_dataset(monkeypatch) -> None:
         },
     )
     original_replay = backtest_job.build_deterministic_replay
+    original_baseline = backtest_job.build_source_rank_baseline_replay
     calls = []
+    baseline_calls = []
 
     def counted_replay(snapshot):
         calls.append(snapshot)
         return original_replay(snapshot)
 
+    def counted_baseline(snapshot):
+        baseline_calls.append(snapshot)
+        return original_baseline(snapshot)
+
     monkeypatch.setattr(backtest_job, "build_deterministic_replay", counted_replay)
+    monkeypatch.setattr(backtest_job, "build_source_rank_baseline_replay", counted_baseline)
 
     run_pilot([2024], type("Provider", (), {"load": lambda _self, _years: [dataset]})())
 
     assert calls == [dataset]
+    assert baseline_calls == [dataset]
 
 
 def test_file_draft_picks_provider_reads_parquet_seasons(tmp_path) -> None:
