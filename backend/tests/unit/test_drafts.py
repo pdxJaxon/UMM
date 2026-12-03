@@ -408,6 +408,37 @@ def test_prediction_endpoint_requires_configured_llm(isolate_draft_store: Sessio
     assert response.status_code == 503
 
 
+def test_prediction_endpoint_includes_timing_payload_and_server_timing_header() -> None:
+    client = TestClient(app)
+    headers = {"Authorization": f"Bearer {create_access_token('user-1')}"}
+    draft_id = client.post(
+        "/api/drafts",
+        json={"controlled_team_id": "team-2", "draft_year": 2026, "overall_randomness": 25},
+        headers=headers,
+    ).json()["draft_run_id"]
+
+    from unittest.mock import patch
+
+    with patch("app.services.llm_prediction.perf_counter", side_effect=[1.0, 1.125]):
+        response = client.post(
+            f"/api/drafts/{draft_id}/prediction",
+            json={
+                "team_id": "team-1",
+                "pick_number": 1,
+                "candidates": [{"player_id": "player-1"}, {"player_id": "player-2"}],
+            },
+            headers=headers,
+        )
+
+    assert response.status_code == 200
+    timings = response.json().get("timings_ms", {})
+    assert "request_total" in timings
+    assert timings["llm_prediction"] == 125.0
+    server_timing = response.headers.get("Server-Timing", "")
+    assert "request_total" in server_timing
+    assert "llm_prediction;dur=125.000" in server_timing.split(", ")
+
+
 def test_unconfigured_recommendation_and_manual_pick_fail_closed(monkeypatch) -> None:
     from app.services.llm_prediction import OpenAICompatiblePredictionProvider
 

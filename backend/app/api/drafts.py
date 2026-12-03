@@ -116,6 +116,7 @@ def predict_current_pick(
     """Ask the configured frontier model to select one available player."""
     repository = DraftRepository(session)
     request_started = perf_counter()
+    llm_prediction_ms = 0.0
     try:
         draft = repository.get_owned(draft_id, current_user.id)
         expected_team_id = repository.current_team_id(len(draft.picks), draft.draft_order)
@@ -153,6 +154,7 @@ def predict_current_pick(
             ),
             OpenAICompatiblePredictionProvider(),
         )
+        llm_prediction_ms = result.llm_duration_ms
         return {
             "team_id": result.team_id,
             "pick_number": result.pick_number,
@@ -180,7 +182,10 @@ def predict_current_pick(
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     finally:
         request_total = round((perf_counter() - request_started) * 1000, 3)
-        _set_server_timing(response, {"request_total": request_total})
+        _set_server_timing(response, {
+            "request_total": request_total,
+            "llm_prediction": llm_prediction_ms,
+        })
 
 
 @router.post("/{draft_id}/recommendation")
