@@ -98,6 +98,9 @@ def main() -> int:
 
 def _coverage(dataset: HistoricalDraftDataset) -> dict[str, object]:
     """Report populated historical inputs without implying missing data is valid."""
+    picking_teams = {
+        team_id for team_id, picks in dataset.actual_picks.items() if picks
+    }
     actual_picks = sum(len(picks) for picks in dataset.actual_picks.values())
     unmatched = sum(
         1
@@ -110,14 +113,14 @@ def _coverage(dataset: HistoricalDraftDataset) -> dict[str, object]:
         "draft_year": dataset.draft_year,
         "as_of": dataset.as_of.isoformat(),
         "prospects": len(dataset.prospects),
-        "teams_with_actual_picks": len(dataset.actual_picks),
+        "teams_with_actual_picks": len(picking_teams),
         "actual_picks": actual_picks,
         "matched_actual_picks": matched,
         "prospects_missing_from_outcomes": unmatched,
         "identity_match_rate": round((matched / actual_picks * 100), 2) if actual_picks else None,
-        "teams_with_needs": len(dataset.team_needs),
-        "teams_with_staff": len(dataset.team_staff),
-        "teams_with_tendencies": len(dataset.team_tendencies),
+        "teams_with_needs": sum(bool(dataset.team_needs.get(team_id)) for team_id in picking_teams),
+        "teams_with_staff": sum(bool(dataset.team_staff.get(team_id)) for team_id in picking_teams),
+        "teams_with_tendencies": sum(bool(dataset.team_tendencies.get(team_id)) for team_id in picking_teams),
     }
 
 
@@ -146,18 +149,31 @@ def _limitations(coverage: list[dict[str, object]]) -> list[str]:
         limitations.append(
             "Prospect identity coverage is incomplete for at least one season; treat results as exploratory."
         )
-    if any(int(row.get("teams_with_needs", 0)) == 0 for row in coverage):
-        limitations.append(
-            "At least one season has no team-needs input; configured replay cannot evaluate needs-driven behavior there."
-        )
-    if any(int(row.get("teams_with_staff", 0)) == 0 for row in coverage):
-        limitations.append(
-            "At least one season has no staff history input; management-tendency effects are absent in those snapshots."
-        )
-    if any(int(row.get("teams_with_tendencies", 0)) == 0 for row in coverage):
-        limitations.append(
-            "At least one season has no team-tendency input; configured replay does not reflect tendency adjustments."
-        )
+    for field, absent_message, partial_message in (
+        (
+            "teams_with_needs",
+            "At least one season has no team-needs input; configured replay cannot evaluate needs-driven behavior there.",
+            "At least one season has team-needs input for only some picking teams; configured replay cannot evaluate needs-driven behavior for teams without it.",
+        ),
+        (
+            "teams_with_staff",
+            "At least one season has no staff history input; management-tendency effects are absent in those snapshots.",
+            "At least one season has staff history input for only some picking teams; management-tendency effects are absent for teams without it.",
+        ),
+        (
+            "teams_with_tendencies",
+            "At least one season has no team-tendency input; configured replay does not reflect tendency adjustments.",
+            "At least one season has team-tendency input for only some picking teams; configured replay does not reflect tendency adjustments for teams without it.",
+        ),
+    ):
+        counts = [
+            (int(row.get("teams_with_actual_picks", 0)), int(row.get(field, 0)))
+            for row in coverage
+        ]
+        if any(total > 0 and covered == 0 for total, covered in counts):
+            limitations.append(absent_message)
+        if any(0 < covered < total for total, covered in counts):
+            limitations.append(partial_message)
     return limitations
 
 

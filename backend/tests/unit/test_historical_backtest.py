@@ -321,6 +321,42 @@ def test_pilot_returns_accuracy_and_input_coverage() -> None:
     ]
 
 
+def test_pilot_reports_partial_input_coverage_for_picking_teams() -> None:
+    dataset = HistoricalDraftDataset(
+        draft_year=2024,
+        as_of=date(2024, 3, 1),
+        team_needs={
+            "team-1": ({"position_code": "QB"},),
+            "team-3": ({"position_code": "WR"},),
+        },
+        prospects=({"player_id": "player-a"},),
+        team_staff={
+            "team-1": ({"role_type": "gm", "person_id": "gm-a"},),
+            "team-3": ({"role_type": "gm", "person_id": "gm-b"},),
+        },
+        actual_picks={
+            "team-1": ({"pick_number": 1, "player_id": "player-a"},),
+            "team-2": ({"pick_number": 2, "player_id": "player-a"},),
+        },
+        team_tendencies={
+            "team-1": ({"tendency": "offense"},),
+            "team-3": ({"tendency": "defense"},),
+        },
+    )
+
+    report = run_pilot([2024], type("Provider", (), {"load": lambda _self, _years: [dataset]})())
+
+    assert report["coverage"][0]["teams_with_actual_picks"] == 2
+    assert report["coverage"][0]["teams_with_needs"] == 1
+    assert report["coverage"][0]["teams_with_staff"] == 1
+    assert report["coverage"][0]["teams_with_tendencies"] == 1
+    assert report["limitations"] == [
+        "At least one season has team-needs input for only some picking teams; configured replay cannot evaluate needs-driven behavior for teams without it.",
+        "At least one season has staff history input for only some picking teams; management-tendency effects are absent for teams without it.",
+        "At least one season has team-tendency input for only some picking teams; configured replay does not reflect tendency adjustments for teams without it.",
+    ]
+
+
 def test_pilot_builds_one_replay_per_dataset(monkeypatch) -> None:
     dataset = HistoricalDraftDataset(
         draft_year=2024,
