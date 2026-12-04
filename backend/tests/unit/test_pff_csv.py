@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.db.initialize import seed_reference_data
 from app.db.models import (
-    PlayerRecord, ProspectBoardRankingRecord, ProspectBoardSnapshotRecord,
+    CollegeRecord, PlayerRecord, ProspectBoardRankingRecord, ProspectBoardSnapshotRecord,
     ProspectSourceIdentityRecord, TeamBoardEntryRecord, TeamBoardRecord, UserRecord,
 )
 from app.db.session import Base
@@ -73,7 +73,6 @@ def test_export_maps_pff_grades_without_copying_analysis(tmp_path):
     ("one,Test Runner,HB,Alabama,,\n", "invalid rank"),
     ('1,Test Runner,HB,Alabama,,"unterminated\n', "Invalid PFF CSV"),
     ("1,Test Runner,ZZ,Alabama,,\n", "position"),
-    ("1,Test Runner,HB,Unmapped,,\n", "school"),
     ("", "at least 1"),
 ])
 def test_invalid_export_fails_before_writes(session, tmp_path, rows, message):
@@ -81,6 +80,19 @@ def test_invalid_export_fails_before_writes(session, tmp_path, rows, message):
         ingest(session, export(tmp_path, rows), commit=True)
     assert session.query(PlayerRecord).count() == 0
     assert session.query(ProspectBoardSnapshotRecord).count() == 0
+
+
+def test_unmapped_school_is_added_to_college_reference_data(session, tmp_path):
+    rows = "1,Test Runner,HB,South Dakota,87.5,\n2,Test Lineman,DI,Ohio State,,\n"
+
+    report = ingest(session, export(tmp_path, rows), commit=True)
+
+    player = session.get(PlayerRecord, report["identities"][0]["player_id"])
+    assert player.college_id == "south-dakota"
+    college = session.get(CollegeRecord, "south-dakota")
+    assert college is not None
+    assert college.name == "South Dakota"
+    assert college.conference == "Unknown"
 
 
 def test_headers_and_minimum_guard_against_wrong_or_partial_files(session, tmp_path):
@@ -184,6 +196,20 @@ def test_reviewed_school_override_preserves_profile_and_records_source_school(se
         ProspectBoardRankingRecord.player_id == player_id,
     ))
     assert ranking.source_school == "Texas"
+
+
+def test_school_name_variant_reuses_existing_player_school_for_same_name_and_position(session, tmp_path):
+    base_rows = "1,Ben Roberts,HB,Ohio State,87.5,\n2,Test Lineman,DI,Ohio State,,\n"
+    initial = ingest(session, export(tmp_path, base_rows), commit=True)
+    player_id = initial["identities"][0]["player_id"]
+    variant_rows = "1,Ben Roberts,HB,Ohio St.,87.5,\n2,Test Lineman,DI,Ohio State,,\n"
+
+    report = ingest(session, export(tmp_path, variant_rows, "2026-10-20"), date(2026, 10, 20), commit=True)
+
+    updated = session.get(PlayerRecord, player_id)
+    assert updated.college_id == "ohio-state"
+    assert report["identities"][0]["player_id"] == player_id
+    assert session.get(CollegeRecord, "ohio-st") is None
 
 
 def test_cli_defaults_to_preview_and_requires_explicit_metadata(session, tmp_path, monkeypatch, capsys):

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import unicodedata
 from datetime import UTC, datetime
 from typing import ClassVar
@@ -43,14 +44,17 @@ def source_key(name: str, school: str, source_record_id: str | None = None) -> s
 
 
 def canonical_school(value: str) -> str:
-    """Resolve only known college names and explicit aliases; never guess a school."""
+    """Resolve reviewed aliases or derive a stable school slug for new programs."""
     key = normalized_name(value)
     schools = {normalized_name(row["name"]): row["id"] for row in COLLEGES}
     schools.update({row["id"]: row["id"] for row in COLLEGES})
     school_id = SCHOOL_ALIASES.get(key) or schools.get(key)
-    if school_id is None:
-        raise ValueError(f"Unknown prospect school {value!r}; add a reviewed school mapping")
-    return school_id
+    if school_id is not None:
+        return school_id
+    slug = re.sub(r"[^a-z0-9]+", "-", key).strip("-")
+    if not slug:
+        raise ValueError(f"Unknown prospect school {value!r}")
+    return slug
 
 
 class ProspectRow(BaseModel):

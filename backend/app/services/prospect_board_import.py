@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import UTC
+import re
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from sqlalchemy import select
@@ -58,8 +59,6 @@ def resolve_identities(
     resolved = []
     for row in sorted(snapshot.prospects, key=lambda candidate: candidate.overall_rank):
         college_id = canonical_school(row.school)
-        if college_id not in colleges:
-            raise ValueError(f"College {college_id!r} is not seeded; initialize reference data before import")
         alias = aliases.get(row.key)
         override = overrides.get(row.key)
         if alias is not None and override is not None and alias.player_id != override:
@@ -74,17 +73,28 @@ def resolve_identities(
             if player is None:
                 raise ValueError(f"Identity override or source mapping points to missing player {player_id}")
         else:
-            candidates = by_name.get(normalized_name(row.name), [])
+            expected_position = snapshot.position_map[row.position]
+            candidates = [
+                candidate for candidate in by_name.get(normalized_name(row.name), [])
+                if candidate.position == expected_position
+            ]
             if len(candidates) > 1 or snapshot_names[normalized_name(row.name)] > 1:
                 raise ValueError(f"Ambiguous identity for {row.name}; provide a reviewed source-key override")
             player = candidates[0] if candidates else None
-            if player is not None and player.college_id != college_id:
+            if player is not None and player.college_id != college_id and not _schools_likely_equivalent(
+                session, row.school, college_id, player.college_id
+            ):
                 raise ValueError(f"School changed for {row.name}; review transfer/identity and provide an override")
+            if player is not None:
+                college_id = player.college_id
             player_id = player.id if player is not None else (
                 "prospect-" + uuid5(NAMESPACE_URL, f"umm:{snapshot.source}:{row.key}").hex
             )
             if player is None and player_id in by_id:
                 raise ValueError(f"Generated player ID already exists for {row.name}; review identity")
+        if college_id not in colleges:
+            _create_college_reference(session, college_id, row.school)
+            colleges.add(college_id)
         if player is not None and player.draft_year != snapshot.draft_year:
             raise ValueError(f"Draft-year conflict for {row.name}; review eligibility before reusing this identity")
         resolved.append(ResolvedProspect(
@@ -199,3 +209,102 @@ def import_board_snapshot(
     session.commit()
     report["snapshot_id"] = snapshot_id
     return report
+
+
+def _create_college_reference(session: Session, college_id: str, school_name: str) -> None:
+    """Create a minimal college row when a new school appears in an import feed."""
+    if session.get(CollegeRecord, college_id) is not None:
+        return
+    abbreviations = {value for (value,) in session.query(CollegeRecord.abbreviation).all()}
+    abbreviation = college_id[:20]
+    suffix = 2
+    while abbreviation in abbreviations:
+        suffix_text = f"-{suffix}"
+        abbreviation = f"{college_id[:20 - len(suffix_text)]}{suffix_text}"
+        suffix += 1
+    session.add(
+        CollegeRecord(
+            id=college_id,
+            name=school_name,
+            abbreviation=abbreviation,
+            conference="Unknown",
+            division="FBS",
+            logo_url="",
+            official_url="",
+        )
+    )
+
+
+def _schools_likely_equivalent(
+    session: Session,
+    source_school: str,
+    source_college_id: str,
+    existing_college_id: str,
+) -> bool:
+    """Conservatively match school variants for existing prospects."""
+    if source_college_id == existing_college_id:
+        return True
+    existing = session.get(CollegeRecord, existing_college_id)
+    if existing is None:
+        return False
+    source_forms = {source_school, source_college_id}
+    existing_forms = {existing.name, existing.id, existing.abbreviation}
+    return any(
+        _school_form_equivalent(left, right)
+        for left in source_forms for right in existing_forms
+    )
+
+
+def _school_form_equivalent(left: str, right: str) -> bool:
+    """Compare school variants with normalized, acronym, and phonetic forms."""
+    left_words = _school_words(left)
+    right_words = _school_words(right)
+    if not left_words or not right_words:
+        return False
+    if "".join(left_words) == "".join(right_words):
+        return True
+    left_acronym = _school_acronym(left_words)
+    right_acronym = _school_acronym(right_words)
+    if left_acronym and left_acronym == right_acronym:
+        return True
+    return _phonetic_signature(left_words) == _phonetic_signature(right_words)
+
+
+def _school_words(value: str) -> list[str]:
+    """Tokenize school names/IDs to alphanumeric words."""
+    return [word for word in re.split(r"[^a-z0-9]+", normalized_name(value)) if word]
+
+
+def _school_acronym(words: list[str]) -> str:
+    """Build acronym from non-trivial words (e.g. Ohio State -> os)."""
+    ignored = {"of", "the", "and", "university", "college"}
+    letters = [word[0] for word in words if word not in ignored and word]
+    return "".join(letters)
+
+
+def _phonetic_signature(words: list[str]) -> tuple[str, ...]:
+    """Create soundex-like signature to catch minor spelling differences."""
+    return tuple(_soundex(word) for word in words if len(word) >= 3)
+
+
+def _soundex(word: str) -> str:
+    """Return a simple soundex code for one token."""
+    if not word:
+        return ""
+    first = word[0].upper()
+    mapping = {
+        **dict.fromkeys(list("bfpv"), "1"),
+        **dict.fromkeys(list("cgjkqsxz"), "2"),
+        **dict.fromkeys(list("dt"), "3"),
+        "l": "4",
+        **dict.fromkeys(list("mn"), "5"),
+        "r": "6",
+    }
+    digits = []
+    previous = mapping.get(word[0], "")
+    for letter in word[1:]:
+        current = mapping.get(letter, "")
+        if current and current != previous:
+            digits.append(current)
+        previous = current
+    return (first + "".join(digits) + "000")[:4]
