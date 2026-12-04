@@ -621,6 +621,31 @@ label,
   font-size: 13px;
 }
 
+.working-indicator {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.working-indicator::before {
+  content: "";
+  width: 14px;
+  height: 14px;
+  flex: 0 0 14px;
+  border: 2px solid #bfcac4;
+  border-top-color: #1d2a2d;
+  border-radius: 50%;
+  animation: working-spin .8s linear infinite;
+}
+
+@keyframes working-spin {
+  to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .working-indicator::before { animation: none; }
+}
+
 .draft-error {
   display: flex;
   gap: 12px;
