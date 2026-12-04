@@ -1,3 +1,7 @@
+# Prospects Source
+https://www.pff.com/draft/big-board?custom=true&season=2027
+export to csv from here ^^
+
 # Historical Backtest Datasets
 
 These parquet snapshots support offline historical draft backtests. They are sourced from the nflverse-data GitHub releases and are intentionally tracked so results can be reproduced without network access.
@@ -211,8 +215,10 @@ Reprocessing identical dated candidate data is a no-op. Older snapshots are
 skipped. Changed data for an already imported date is rejected for manual
 correction review. A later date with unchanged candidates is still a new dated
 snapshot. Changing only narrative analysis does not create another snapshot.
-Missing/empty inboxes, future dates, malformed CSVs, unmapped schools/positions,
-and unresolved identities are explicit failures with a nonzero exit code.
+Missing/empty inboxes, future dates, malformed CSVs, unknown positions, and
+unresolved identities are explicit failures with a nonzero exit code. Unknown
+schools are added automatically as minimal college reference records with
+`Unknown` conference metadata.
 Imports never delete omitted players, approve a pool, regenerate default boards,
 or advance `DATA_UPDATED_ON`.
 
@@ -221,6 +227,10 @@ player IDs via `--identity-map PATH`. This preserves stored profiles and records
 the export's school/position on its ranking rows. Do not automatically accept
 school changes or fuzzy name matches. Keep database-specific maps local, not in
 Git. Review maps if a previously overridden prospect disappears from the file.
+For same-name, same-position prospects, minor school-name variants (for example
+abbreviation/spelling differences) can reuse the existing school identity when
+they resolve to the same program; true school changes still require override
+review.
 
 ### Nightly local job
 
