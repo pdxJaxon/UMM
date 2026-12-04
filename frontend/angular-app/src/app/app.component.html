@@ -126,6 +126,10 @@
       </div>
     </section>
 
+    <div *ngIf="!draftState && (startingDraft || draftBusy)" class="draft-status working-indicator" role="status">
+      {{ startingDraft ? 'Starting your mock draft...' : 'Preparing the first selection...' }}
+    </div>
+
     <section *ngIf="draftState as draft" class="draft-room" aria-label="Mock draft room">
       <header class="draft-room-header">
         <div>
@@ -144,11 +148,13 @@
         <button *ngIf="draft.draft_run.status === 'drafting'" class="text-button" (click)="simulateToUserPick()" [disabled]="draftBusy">Retry advance</button>
       </p>
 
-      <div *ngIf="draftBusy" class="draft-status" role="status" aria-live="polite">Draft in progress. Automated picks advance one at a time and target {{ draftPickDelayMs / 1000 }} seconds per pick when responses are fast.</div>
+      <div *ngIf="draftBusy" class="draft-status working-indicator" role="status">
+        {{ draftOnControlledTeam ? 'Submitting your pick...' : 'Preparing pick ' + draft.current_pick_number + ' for ' + currentDraftTeamName + '...' }}
+      </div>
 
       <section *ngIf="draftOnControlledTeam" class="recommendation-panel" aria-label="Engine recommendation" aria-live="polite">
         <p class="eyebrow">REQUIRED LLM PICK DECISION</p>
-        <p *ngIf="recommendationLoading" role="status">Reviewing available prospects and team evidence...</p>
+        <p *ngIf="recommendationLoading" class="working-indicator" role="status">Reviewing available prospects and team evidence...</p>
         <p *ngIf="recommendationNotice" role="status">{{ recommendationNotice }}</p>
         <p *ngIf="recommendationError" class="draft-error" role="alert">{{ recommendationError }}</p>
         <ng-container *ngIf="recommendation as suggestion">

@@ -393,6 +393,36 @@ function draftState(count, currentTeam = 'team-3', status = 'drafting') {
   };
 }
 
+test('draft activity is visible from start through the first pick and stops on failure', () => {
+  const { component, requests } = setup(clock());
+  component.draftState = null;
+  component.draftId = null;
+  component.selectedTeamId = 'team-1';
+  component.entries = [{ player_id: 'a', name: 'A' }];
+  component.startMockDraft();
+  assert.equal(component.startingDraft, true);
+  assert.equal(component.draftBusy, false);
+  requests[0].next({ draft_run_id: 'draft-1', eligible_players: [] });
+  assert.equal(component.startingDraft, false);
+  assert.equal(component.draftBusy, true);
+  assert.equal(component.draftState, null);
+  requests[1].error({ error: { detail: 'Service unavailable' } });
+  assert.equal(component.draftBusy, false);
+  assert.equal(component.draftError, 'Service unavailable');
+
+  component.simulateToUserPick();
+  assert.equal(component.draftBusy, true);
+  requests[2].next(draftState(1));
+  assert.equal(component.draftState.current_pick_number, 2);
+  assert.equal(component.draftBusy, true);
+
+  const template = fs.readFileSync(path.join(__dirname, '../src/app/app.component.html'), 'utf8');
+  assert.match(template, /\*ngIf="!draftState && \(startingDraft \|\| draftBusy\)" class="draft-status working-indicator" role="status"/);
+  assert.match(template, /\*ngIf="draftBusy" class="draft-status working-indicator" role="status"/);
+  assert.match(template, /draft\.current_pick_number \+ ' for ' \+ currentDraftTeamName/);
+  assert.match(template, /\*ngIf="recommendationLoading" class="working-indicator" role="status"/);
+});
+
 test('automated picks default to a full 2000ms cycle when responses are immediate and stop on the user turn', () => {
   const timer = clock();
   const { component, requests } = setup(timer);
