@@ -156,6 +156,7 @@ def test_csv_import_adds_unknown_school(session, tmp_path):
     college = session.get(CollegeRecord, "unknown-school")
     assert college.name == "Unknown School"
     assert college.conference == "Unknown"
+    assert college.division == "Unknown"
     assert session.get(PlayerRecord, report["identities"][0]["player_id"]).college_id == college.id
 
 

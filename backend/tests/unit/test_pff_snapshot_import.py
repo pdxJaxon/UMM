@@ -10,13 +10,15 @@ from sqlalchemy.orm import Session
 
 from app.db.initialize import seed_reference_data
 from app.db.models import (
-    PlayerAthleticScoreRecord, PlayerRecord, ProspectBoardRankingRecord,
+    CollegeRecord, PlayerAthleticScoreRecord, PlayerRecord, ProspectBoardRankingRecord,
     ProspectBoardSnapshotRecord, ProspectSourceIdentityRecord,
 )
 from app.db.session import Base
 from app.services.pff_browser_collector import snapshot_from_rendered
 from app.services.pff_snapshot import PFFBoardSnapshot, canonical_school, source_key
-from app.services.prospect_board_import import import_board_snapshot, resolve_identities
+from app.services.prospect_board_import import (
+    _school_form_equivalent, import_board_snapshot, resolve_identities,
+)
 
 
 def _payload() -> dict:
@@ -126,7 +128,9 @@ def test_rendered_heading_must_match_requested_year():
 
 
 def test_dry_run_does_not_write_and_has_repeatable_ids(session):
-    snapshot = PFFBoardSnapshot.model_validate(_payload())
+    payload = _payload()
+    payload["prospects"][0]["school"] = "Unreviewed School"
+    snapshot = PFFBoardSnapshot.model_validate(payload)
     first = import_board_snapshot(session, snapshot)
     second = import_board_snapshot(session, snapshot)
     assert first == second
@@ -135,6 +139,8 @@ def test_dry_run_does_not_write_and_has_repeatable_ids(session):
     assert session.query(PlayerRecord).count() == 0
     assert session.query(ProspectBoardSnapshotRecord).count() == 0
     assert session.query(ProspectSourceIdentityRecord).count() == 0
+    assert session.get(CollegeRecord, "unreviewed-school") is None
+    assert not any(isinstance(record, CollegeRecord) for record in session.new)
 
 
 def test_import_is_idempotent_and_new_dates_preserve_history(session):
@@ -199,6 +205,103 @@ def test_transfer_requires_reviewed_override_and_retains_profile(session):
         ProspectSourceIdentityRecord.source_key == snapshot.prospects[0].key,
     ))
     assert alias.player_id == existing.id
+
+
+def test_exact_name_school_match_reuses_existing_player_across_position_change(session):
+    existing = _existing(session)
+    payload = _payload()
+    payload["prospects"][0]["position"] = "WR"
+    snapshot = PFFBoardSnapshot.model_validate(payload)
+
+    report = import_board_snapshot(session, snapshot)
+
+    assert report["identities"][0]["player_id"] == existing.id
+    assert report["existing_players"] == 1
+
+
+def test_school_variant_reuse_remains_position_specific(session):
+    existing = _existing(session, college_id="ohio-state")
+    payload = _payload()
+    payload["prospects"][0].update(position="WR", school="Ohio St.")
+    snapshot = PFFBoardSnapshot.model_validate(payload)
+
+    report = resolve_identities(session, snapshot)
+
+    assert report[0].player_id != existing.id
+    assert report[0].is_new_player
+
+
+@pytest.mark.parametrize(("existing_school", "source_school"), [
+    ("texas", "Tennessee"),
+    ("ohio-state", "Oklahoma State"),
+])
+def test_distinct_known_schools_are_not_treated_as_variants(session, existing_school, source_school):
+    _existing(session, college_id=existing_school)
+    payload = _payload()
+    payload["prospects"][0]["school"] = source_school
+    snapshot = PFFBoardSnapshot.model_validate(payload)
+
+    with pytest.raises(ValueError, match="School changed"):
+        resolve_identities(session, snapshot)
+
+
+def test_ambiguous_acronym_does_not_prove_school_equivalence(session):
+    session.add_all([
+        CollegeRecord(
+            id="alpha-one", name="Alpha One", abbreviation="AONE", conference="Unknown",
+            division="FBS", logo_url="", official_url="",
+        ),
+        CollegeRecord(
+            id="alpha-other", name="Alpha Other", abbreviation="AOTHER", conference="Unknown",
+            division="FBS", logo_url="", official_url="",
+        ),
+    ])
+    session.commit()
+    _existing(session, college_id="alpha-one")
+    payload = _payload()
+    payload["prospects"][0]["school"] = "Alpha O."
+    snapshot = PFFBoardSnapshot.model_validate(payload)
+
+    with pytest.raises(ValueError, match="School changed"):
+        resolve_identities(session, snapshot)
+
+
+def test_school_variant_alias_keeps_source_identity_through_third_import(session):
+    _existing(session, college_id="ohio-state")
+    payload = _payload()
+    payload["prospects"][0]["source_record_id"] = "pff-runner"
+    payload["prospects"][0]["school"] = "Ohio State"
+    first_snapshot = PFFBoardSnapshot.model_validate(payload)
+    import_board_snapshot(session, first_snapshot, commit=True)
+    session.commit()
+
+    payload["collected_at"] = "2026-10-21T20:22:57Z"
+    payload["prospects"][0]["school"] = "Ohio St."
+    variant_snapshot = PFFBoardSnapshot.model_validate(payload)
+    with pytest.raises(ValueError, match="Source identity changed"):
+        import_board_snapshot(session, variant_snapshot, commit=True)
+    import_board_snapshot(
+        session, variant_snapshot,
+        {variant_snapshot.prospects[0].key: "existing"}, commit=True,
+    )
+    session.commit()
+
+    payload["collected_at"] = "2026-10-28T20:22:57Z"
+    third_snapshot = PFFBoardSnapshot.model_validate(payload)
+    report = import_board_snapshot(session, third_snapshot, commit=True)
+    session.commit()
+    alias = session.scalar(select(ProspectSourceIdentityRecord).where(
+        ProspectSourceIdentityRecord.source_key == third_snapshot.prospects[0].key,
+    ))
+
+    assert report["existing_players"] == 2
+    assert report["identities"][0]["player_id"] == "existing"
+    assert alias.reviewed_school == "ohio-st"
+
+
+def test_school_comparison_keeps_short_qualifiers():
+    assert _school_form_equivalent("Ohio St.", "Ohio State")
+    assert not _school_form_equivalent("Miami OH", "Miami")
 
 
 @pytest.mark.parametrize(("field", "value"), [("name", "Test Runner II."), ("school", "Texas")])
@@ -266,7 +369,9 @@ def test_keys_are_stable_without_rank_and_preserve_suffixes():
 
 
 def test_failed_write_rolls_back_the_whole_snapshot(session):
-    snapshot = PFFBoardSnapshot.model_validate(_payload())
+    payload = _payload()
+    payload["prospects"][0]["school"] = "Unreviewed School"
+    snapshot = PFFBoardSnapshot.model_validate(payload)
 
     @event.listens_for(ProspectBoardRankingRecord, "before_insert")
     def fail_insert(_mapper, _connection, _target):
@@ -281,6 +386,29 @@ def test_failed_write_rolls_back_the_whole_snapshot(session):
     assert session.query(PlayerRecord).count() == 0
     assert session.query(ProspectSourceIdentityRecord).count() == 0
     assert session.query(ProspectBoardSnapshotRecord).count() == 0
+    assert session.get(CollegeRecord, "unreviewed-school") is None
+
+
+def test_new_college_abbreviations_include_pending_rows(session):
+    payload = _payload()
+    payload["prospects"] = [
+        {"overall_rank": 1, "name": "Prospect One", "position": "WR",
+         "school": "University of Wisconsin-Platteville"},
+        {"overall_rank": 2, "name": "Prospect Two", "position": "WR",
+         "school": "University of Wisconsin-Whitewater"},
+    ]
+    snapshot = PFFBoardSnapshot.model_validate(payload)
+
+    import_board_snapshot(session, snapshot, commit=True)
+    session.commit()
+
+    colleges = [
+        session.get(CollegeRecord, "university-of-wisconsin-platteville"),
+        session.get(CollegeRecord, "university-of-wisconsin-whitewater"),
+    ]
+    assert colleges[0].id[:20] == colleges[1].id[:20]
+    assert colleges[0].abbreviation != colleges[1].abbreviation
+    assert colleges[1].division == "Unknown"
 
 
 def test_cli_defaults_to_dry_run_and_requires_commit(session, tmp_path, monkeypatch, capsys):
