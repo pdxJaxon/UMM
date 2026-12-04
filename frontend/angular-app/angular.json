@@ -12,6 +12,7 @@
           "builder": "@angular-devkit/build-angular:application",
           "options": {
             "outputPath": "dist/umockme-angular-app",
+            "assets": [{"glob": "favicon.svg", "input": "public"}],
             "browser": "src/main.ts",
             "index": "src/index.html",
             "polyfills": ["zone.js"],
