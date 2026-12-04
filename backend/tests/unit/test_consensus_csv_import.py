@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.db.initialize import seed_reference_data
 from app.db.models import (
-    DraftPickRecord, DraftRunRecord, PlayerRecord, ProspectBoardRankingRecord,
+    CollegeRecord, DraftPickRecord, DraftRunRecord, PlayerRecord, ProspectBoardRankingRecord,
     ProspectBoardSnapshotRecord, ProspectSourceIdentityRecord, TeamBoardEntryRecord,
     TeamBoardRecord, UserRecord,
 )
@@ -141,12 +141,22 @@ def test_csv_reuses_player_already_imported_from_another_source(session, tmp_pat
     ("1,Test Runner,RB,Alabama,extra\n", "extra"),
     ("no,Test Runner,RB,Alabama\n", "invalid rank"),
     ("1,Test Runner,UNKNOWN,Alabama\n", "position"),
-    ("1,Test Runner,RB,Unknown School\n", "school"),
+    ("1,Test Runner,RB,!!!\n", "school"),
     ("", "at least 1"),
 ])
 def test_invalid_csv_is_rejected(tmp_path, rows, message):
     with pytest.raises(ValueError, match=message):
         _snapshot(tmp_path, rows)
+
+
+def test_csv_import_adds_unknown_school(session, tmp_path):
+    snapshot = _snapshot(tmp_path, "1,Test Runner,RB,Unknown School\n")
+    report = import_board_snapshot(session, snapshot, commit=True)
+
+    college = session.get(CollegeRecord, "unknown-school")
+    assert college.name == "Unknown School"
+    assert college.conference == "Unknown"
+    assert session.get(PlayerRecord, report["identities"][0]["player_id"]).college_id == college.id
 
 
 def test_csv_requires_exact_headers(tmp_path):

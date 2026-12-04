@@ -86,7 +86,7 @@ def test_invalid_snapshot_metadata_is_rejected(change):
 
 
 @pytest.mark.parametrize(("field", "value"), [
-    ("position", "NEW"), ("school", "Unreviewed School"),
+    ("position", "NEW"), ("school", "!!!"),
     ("overall_rank", 3), ("overall_rank", True),
     ("pff_grade", -1), ("pff_grade", 101), ("pff_grade", float("nan")),
     ("pff_grade", True), ("name", "Single"),
@@ -96,6 +96,13 @@ def test_invalid_row_never_enters_the_importer(field, value):
     payload["prospects"][0][field] = value
     with pytest.raises(ValidationError):
         PFFBoardSnapshot.model_validate(payload)
+
+
+def test_unreviewed_school_is_accepted():
+    payload = _payload()
+    payload["prospects"][0]["school"] = "Unreviewed School"
+    snapshot = PFFBoardSnapshot.model_validate(payload)
+    assert canonical_school(snapshot.prospects[0].school) == "unreviewed-school"
 
 
 def test_duplicate_ranks_and_source_identities_are_rejected():
